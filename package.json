@@ -1,0 +1,23 @@
+{
+  "name": "quiz-whiz-backend",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "dev": "node server.js",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "packageManager": "pnpm@10.13.1",
+  "dependencies": {
+    "@prisma/client": "6.13.0",
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "http": "0.0.1-security",
+    "multer": "^2.0.2",
+    "prisma": "^6.13.0",
+    "socket.io": "^4.8.1"
+  }
+}

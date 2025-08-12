@@ -1,0 +1,45 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Quiz {
+  id          String        @id
+  title       String
+  description String?
+  categories  String        // Stored as JSON
+  questions   String        // Stored as JSON
+  createdAt   DateTime      @default(now())
+  status      String        @default("draft")
+  gameSessions GameSession[]
+
+  @@map("quizzes")
+}
+
+model GameSession {
+  id             String    @id
+  pin            String    @unique
+  status         String    @default("lobby")
+  currentQuestion Int      @default(0)
+  startedAt      DateTime?
+  quiz           Quiz      @relation(fields: [quizId], references: [id])
+  quizId         String
+  players        Player[]
+
+  @@map("game_sessions")
+}
+
+model Player {
+  id          String      @id
+  name        String
+  score       Int         @default(0)
+  answers     String      @default("[]") // Stored as JSON
+  gameSession GameSession @relation(fields: [gameId], references: [id])
+  gameId      String
+
+  @@map("players")
+}
