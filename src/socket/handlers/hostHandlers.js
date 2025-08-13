@@ -1,51 +1,63 @@
+"use strict"
+
 const { db } = require('../../config/database');
 const { getGamePlayers } = require('../../utils/gameUtils');
-const { startQuestionTimer } = require('../../utils/gameUtils');
-const { getIO } = require('../../config/socket');
+const { startQuestionTimer, stopQuestionTimer, calculateScore } = require('../../utils/gameUtils');
+const { prisma } = require('../../config/database');
+
 
 class HostHandlers {
-  static async createGame(socket, data, games) {
+  static async initGame(socket, data, games, io) {
     try {
-      const { quizId } = data;
-      const gameId = generateId();
-      let pin;
-      let attempts = 0;
+      const { gameId } = data;
       
-      do {
-        pin = generatePin();
-        attempts++;
-      } while (db.prepare('SELECT id FROM game_sessions WHERE pin = ?').get(pin) && attempts < 10);
-      
-      const stmt = db.prepare(`
-        INSERT INTO game_sessions (id, quizId, pin)
-        VALUES (?, ?, ?)
-      `);
-      
-      stmt.run(gameId, quizId, pin);
-      
-      // Store game state in memory
-      games.set(gameId, {
-        id: gameId,
-        quizId,
-        pin,
-        status: 'lobby',
-        currentQuestion: 0,
-        hostSocketId: socket.id
+      const game = await prisma.gameSession.findFirst({
+        where: {
+          id: gameId,
+        }
+      })
+
+      if (!game) {
+        throw Error('Game not found');
+      }
+
+      const quiz = await prisma.quiz.findFirstOrThrow({
+        where: {
+          id: game.quizId
+        }
       });
       
+      
+      // Check if game state is in memory
+      const gameState = await games.get(gameId);
+      if (!gameState) {
+        // Store game state in memory
+        games.set(gameId, {
+          id: gameId,
+          quizId: game.quizId,
+          pin: game.pin,
+          status: 'lobby',
+          currentQuestion: 0,
+          hostSocketId: socket.id
+        });
+      }
+
       socket.join(`game:${gameId}`);
       socket.join(`host:${gameId}`);
       
-      socket.emit('game:created', { gameId, pin });
+      const payload = { gameId, pin: game.pin, totalQuestions: quiz.questions.length}
+      console.log({socket: 'game:init', data: payload});
+      socket.emit('game:init',{ ...payload });
     } catch (error) {
       socket.emit('game:error', { message: error.message });
     }
   }
 
-  static async startGame(socket, data, games) {
+  static async startGame(socket, data, games, io) {
     try {
       const { gameId } = data;
-      const game = games.get(gameId);
+      const game = await games.get(gameId);
+      game.timer = undefined;
       
       if (!game || game.hostSocketId !== socket.id) {
         return socket.emit('game:error', { message: 'Game not found or unauthorized' });
@@ -54,16 +66,15 @@ class HostHandlers {
       game.status = 'active';
       game.startedAt = new Date();
       
-      const stmt = db.prepare('UPDATE game_sessions SET status = ?, startedAt = ? WHERE id = ?');
-      stmt.run('active', game.startedAt.toISOString(), gameId);
-      
-      const quizStmt = db.prepare('SELECT questions FROM quizzes WHERE id = ?');
-      const quiz = quizStmt.get(game.quizId);
+      const quiz = await prisma.quiz.findFirstOrThrow({
+        where: {
+          id: game.quizId,
+        }
+      })
       const questions = JSON.parse(quiz.questions);
       
       if (questions.length > 0) {
         const firstQuestion = questions[0];
-        const io = getIO();
         io.to(`game:${gameId}`).emit('game:question', {
           question: firstQuestion.text,
           choices: firstQuestion.options,
@@ -72,14 +83,19 @@ class HostHandlers {
           totalQuestions: questions.length
         });
         
-        startQuestionTimer(gameId, firstQuestion.time || 30);
+        game.timer = startQuestionTimer(gameId, firstQuestion.time || 10, io, 
+          () => {
+            this.revealAnswer(socket, { gameId }, games, io);
+          }
+        );
+        games.set(game);
       }
     } catch (error) {
       socket.emit('game:error', { message: error.message });
     }
   }
 
-  static async nextQuestion(socket, data, games) {
+  static async nextQuestion(socket, data, games, io) {
     try {
       const { gameId } = data;
       const game = games.get(gameId);
@@ -90,10 +106,12 @@ class HostHandlers {
       
       game.currentQuestion++;
       
-      const quizStmt = db.prepare('SELECT questions FROM quizzes WHERE id = ?');
-      const quiz = quizStmt.get(game.quizId);
+      const quiz = await prisma.quiz.findFirstOrThrow({
+        where: {
+          id: game.quizId,
+        }
+      })
       const questions = JSON.parse(quiz.questions);
-      const io = getIO();
       
       if (game.currentQuestion < questions.length) {
         const question = questions[game.currentQuestion];
@@ -105,11 +123,17 @@ class HostHandlers {
           totalQuestions: questions.length
         });
         
-        startQuestionTimer(gameId, question.time || 30);
+        stopQuestionTimer(game.timer);
+        game.timer = startQuestionTimer(gameId, question.time || 10, io,
+          () => {
+            this.revealAnswer(socket, { gameId }, games, io);
+          }
+        );
       } else {
         // Game over
         game.status = 'finished';
-        const players = getGamePlayers(gameId);
+        stopQuestionTimer(game.timer);
+        const players = await getGamePlayers(gameId);
         io.to(`game:${gameId}`).emit('game:game_over', {
           finalLeaderboard: players.sort((a, b) => b.score - a.score)
         });
@@ -119,35 +143,37 @@ class HostHandlers {
     }
   }
 
-  static async revealAnswer(socket, data, games) {
+  static async revealAnswer(socket, data, games, io) {
     try {
       const { gameId } = data;
-      const game = games.get(gameId);
+      const game = await games.get(gameId);
       
       if (!game || game.hostSocketId !== socket.id) {
         return socket.emit('game:error', { message: 'Game not found or unauthorized' });
       }
       
-      const quizStmt = db.prepare('SELECT questions FROM quizzes WHERE id = ?');
-      const quiz = quizStmt.get(game.quizId);
+      const quiz = await prisma.quiz.findFirstOrThrow({
+        where: {
+          id: game.quizId,
+        }
+      });
       const questions = JSON.parse(quiz.questions);
       const currentQ = questions[game.currentQuestion];
       
-      const players = getGamePlayers(gameId);
+      const players = await getGamePlayers(gameId);
       const choiceCounts = {};
       currentQ.options.forEach(option => {
         choiceCounts[option.id] = 0;
       });
       
       players.forEach(player => {
-        const answers = JSON.parse(player.answers || '[]');
+        const answers = player.answers || '[]';
         const currentAnswer = answers.find(a => a.questionId === currentQ.id);
         if (currentAnswer) {
           choiceCounts[currentAnswer.selectedOption] = (choiceCounts[currentAnswer.selectedOption] || 0) + 1;
         }
       });
       
-      const io = getIO();
       io.to(`game:${gameId}`).emit('game:reveal', {
         correctChoiceId: currentQ.correctAnswer,
         stats: { choiceCounts }
@@ -160,6 +186,7 @@ class HostHandlers {
         });
       }, 2000);
     } catch (error) {
+      console.error(error.message);
       socket.emit('game:error', { message: error.message });
     }
   }

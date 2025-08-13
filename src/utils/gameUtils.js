@@ -1,5 +1,4 @@
 const { prisma } = require('../config/database');
-const { getIO } = require('../config/socket');
 
 /**
  * Get all players for a specific game
@@ -9,6 +8,7 @@ async function getGamePlayers(gameId) {
     where: { gameId },
     orderBy: { score: 'desc' }
   });
+  if (!players) return []
   
   return players.map(player => ({
     ...player,
@@ -19,20 +19,27 @@ async function getGamePlayers(gameId) {
 /**
  * Start a countdown timer for the current question
  */
-function startQuestionTimer(gameId, duration) {
+function startQuestionTimer(gameId, duration, io, revealAnswer = () => {}) {
   let timeLeft = duration;
-  const io = getIO();
   
   const timer = setInterval(() => {
     io.to(`game:${gameId}`).emit('game:time', { secondsLeft: timeLeft });
     timeLeft--;
     
     if (timeLeft < 0) {
+      revealAnswer();
       clearInterval(timer);
     }
   }, 1000);
 
   return timer;
+}
+
+/**
+ * stop a countdown timer 
+ */
+function stopQuestionTimer(timer) {
+  clearInterval(timer);
 }
 
 /**
@@ -49,5 +56,6 @@ function calculateScore(question, timeTaken, isCorrect) {
 module.exports = {
   getGamePlayers,
   startQuestionTimer,
+  stopQuestionTimer,
   calculateScore
 };

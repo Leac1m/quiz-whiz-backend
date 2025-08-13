@@ -1,8 +1,7 @@
 // Game Management API endpoints
 
-const prisma = require('../config/database');
+const { prisma } = require('../config/database');
 const { generateId, generatePin } = require('../utils/generators');
-const { getIO } = require('../config/socket');
 
 class GameController {
   static async create(req, res) {
@@ -41,6 +40,7 @@ class GameController {
       
       res.json({ gameId: game.id, pin: game.pin });
     } catch (error) {
+      console.log(error);
       res.status(500).json({ error: error.message });
     }
   }
@@ -48,7 +48,6 @@ class GameController {
   static async join(req, res) {
     try {
       const { pin, name } = req.body;
-      const io = getIO();
       
       // Find game session with Prisma
       const game = await prisma.gameSession.findFirst({
@@ -82,13 +81,6 @@ class GameController {
           orderBy: { score: 'desc' }
         });
         
-        // Emit lobby update
-        io.to(`game:${game.id}`).emit('game:lobby_update', {
-          players: players.map(p => ({
-            ...p,
-            answers: JSON.parse(p.answers)
-          }))
-        });
         
         res.json({ playerId: player.id, gameId: game.id });
       } catch (err) {

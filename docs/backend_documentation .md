@@ -388,13 +388,14 @@ socket.emit('host:end_game', {
 ### Player Events
 
 #### Join Game
-Player joins a game using PIN and name.
+Player joins a game using PIN, name and player id.
 
 **Emit:**
 ```javascript
 socket.emit('player:join', {
   pin: '1234',
-  name: 'John Doe'
+  name: 'John Doe',
+  playerId: 'random123'
 });
 ```
 

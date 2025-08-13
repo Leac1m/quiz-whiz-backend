@@ -1,47 +1,56 @@
 const { db } = require('../../config/database');
 const { getGamePlayers } = require('../../utils/gameUtils');
-const { getIO } = require('../../config/socket');
-const { generateId } = require('../../utils/generators');
+const { prisma } = require('../../config/database');
 
 class PlayerHandlers {
-  static async joinGame(socket, data) {
+  static async joinGame(socket, data, io) {
+    let timer;
     try {
-      const { pin, name } = data;
+      const { pin, playerId } = data;
       
-      const gameStmt = db.prepare('SELECT * FROM game_sessions WHERE pin = ? AND status = "lobby"');
-      const gameSession = gameStmt.get(pin);
+      const game = await prisma.gameSession.findFirst({
+        where: {
+          pin,
+          status: 'lobby'
+        }
+      });
       
-      if (!gameSession) {
+      if (!game) {
         return socket.emit('game:error', { message: 'Game not found or already started' });
       }
       
-      const playerId = generateId();
-      const playerStmt = db.prepare(`
-        INSERT INTO players (id, gameId, name)
-        VALUES (?, ?, ?)
-      `);
-      
       try {
-        playerStmt.run(playerId, gameSession.id, name);
+        // check if player had already joined
+        const player = await prisma.player.findFirst({
+          where: {
+            id: playerId,
+            gameId: game.id
+          }
+        });
+
+        if (!player) {
+          return socket.emit('game:error', { message: 'User not registered' });
+        }
         
-        socket.join(`game:${gameSession.id}`);
+        socket.join(`game:${game.id}`);
         socket.playerId = playerId;
-        socket.gameId = gameSession.id;
+        socket.gameId = game.id;
         
-        const players = getGamePlayers(gameSession.id);
-        const io = getIO();
-        io.to(`game:${gameSession.id}`).emit('game:lobby_update', { players });
+        const players = await getGamePlayers(game.id);
+        io.to(`game:${game.id}`).emit('game:lobby_update', { players });
         
-        socket.emit('player:joined', { playerId, gameId: gameSession.id });
+        socket.emit('player:joined', { playerId, gameId: game.id });
       } catch (dbError) {
-        socket.emit('game:error', { message: 'Name already taken' });
+        console.log(dbError);
+        socket.emit('game:error', { message: dbError.message });
+        // socket.emit('game:error', { message: 'Name already taken' });
       }
     } catch (error) {
       socket.emit('game:error', { message: error.message });
     }
   }
 
-  static async submitAnswer(socket, data) {
+  static async submitAnswer(socket, data, io) {
     try {
       const { gameId, questionId, choiceId, timeTaken } = data;
       
@@ -49,32 +58,42 @@ class PlayerHandlers {
         return socket.emit('game:error', { message: 'Player not found or unauthorized' });
       }
       
-      const gameStmt = db.prepare('SELECT quizId FROM game_sessions WHERE id = ?');
-      const gameSession = gameStmt.get(gameId);
+      const gameSession = await prisma.gameSession.findFirstOrThrow({
+        where: {
+          id: gameId
+        }
+      });
       
-      const quizStmt = db.prepare('SELECT questions FROM quizzes WHERE id = ?');
-      const quiz = quizStmt.get(gameSession.quizId);
+      const quiz = await prisma.quiz.findFirstOrThrow({
+        where: {
+          id: gameSession.quizId // Fix: was 'game.quizId', should be 'gameSession.quizId'
+        }
+      });
       const questions = JSON.parse(quiz.questions);
       
       const question = questions.find(q => q.id === questionId);
       if (!question) {
-        return socket.emit('game:error', { message: 'Question not found' });
+        throw Error('Question not found');
       }
       
       let points = 0;
-      if (choiceId === question.correctAnswer) {
+      if (choiceId === question.options[question.correctAnswer].id) {
         const basePoints = question.points || 1000;
         const timeBonus = Math.max(0, (question.time - timeTaken) / question.time * 500);
         points = Math.round(basePoints + timeBonus);
       }
       
-      const playerStmt = db.prepare('SELECT answers, score FROM players WHERE id = ?');
-      const player = playerStmt.get(socket.playerId);
+      const player = await prisma.player.findFirstOrThrow({
+        where: {
+          id: socket.playerId,
+          gameId: gameSession.id
+        }
+      });
       
       const answers = JSON.parse(player.answers || '[]');
       
       if (answers.findIndex(a => a.questionId === questionId) >= 0) {
-        return socket.emit('game:error', { message: 'Already answered this question' });
+        throw Error('Already answered this question' );
       }
       
       answers.push({
@@ -86,16 +105,19 @@ class PlayerHandlers {
       
       const newScore = player.score + points;
       
-      const updateStmt = db.prepare(`
-        UPDATE players 
-        SET answers = ?, score = ? 
-        WHERE id = ?
-      `);
-      
-      updateStmt.run(JSON.stringify(answers), newScore, socket.playerId);
+      await prisma.player.update({
+        where: {
+          id: socket.playerId
+        },
+        data: {
+          answers: JSON.stringify(answers),
+          score: newScore
+        }
+      });
       
       socket.emit('answer:submitted', { points });
     } catch (error) {
+      console.error(error.message);
       socket.emit('game:error', { message: error.message });
     }
   }
