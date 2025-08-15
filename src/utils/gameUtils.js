@@ -19,27 +19,26 @@ async function getGamePlayers(gameId) {
 /**
  * Start a countdown timer for the current question
  */
-function startQuestionTimer(gameId, duration, io, revealAnswer = () => {}) {
-  let timeLeft = duration;
+function startQuestionTimer(game, duration, roomManager, revealAnswer = () => {}) {
+  clearInterval(game.timer);
+  game.timeLeft = duration;
   
-  const timer = setInterval(() => {
-    io.to(`game:${gameId}`).emit('game:time', { secondsLeft: timeLeft });
-    timeLeft--;
+  game.timer = setInterval(() => {
+    roomManager.broadcastToGame(game.id, 'game:time', { secondsLeft: game.timeLeft });
+    game.timeLeft--;
     
-    if (timeLeft < 0) {
+    if (game.timeLeft < 0) {
       revealAnswer();
-      clearInterval(timer);
+      clearInterval(game.timer);
     }
   }, 1000);
-
-  return timer;
 }
 
 /**
  * stop a countdown timer 
  */
-function stopQuestionTimer(timer) {
-  clearInterval(timer);
+function stopQuestionTimer(game) {
+  clearInterval(game.timer);
 }
 
 /**

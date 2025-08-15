@@ -1,10 +1,8 @@
-const { db } = require('../../config/database');
-const { getGamePlayers } = require('../../utils/gameUtils');
 const { prisma } = require('../../config/database');
+const { getGamePlayers } = require('../../utils/gameUtils');
 
 class PlayerHandlers {
-  static async joinGame(socket, data, io) {
-    let timer;
+  static async joinGame(socket, data, roomManager) {
     try {
       const { pin, playerId } = data;
       
@@ -19,38 +17,36 @@ class PlayerHandlers {
         return socket.emit('game:error', { message: 'Game not found or already started' });
       }
       
-      try {
-        // check if player had already joined
-        const player = await prisma.player.findFirst({
-          where: {
-            id: playerId,
-            gameId: game.id
-          }
-        });
-
-        if (!player) {
-          return socket.emit('game:error', { message: 'User not registered' });
+      const player = await prisma.player.findFirst({
+        where: {
+          id: playerId,
+          gameId: game.id
         }
-        
-        socket.join(`game:${game.id}`);
-        socket.playerId = playerId;
-        socket.gameId = game.id;
-        
-        const players = await getGamePlayers(game.id);
-        io.to(`game:${game.id}`).emit('game:lobby_update', { players });
-        
-        socket.emit('player:joined', { playerId, gameId: game.id });
-      } catch (dbError) {
-        console.log(dbError);
-        socket.emit('game:error', { message: dbError.message });
-        // socket.emit('game:error', { message: 'Name already taken' });
+      });
+
+      if (!player) {
+        return socket.emit('game:error', { message: 'User not registered' });
       }
+      
+      // Use room manager to join cross-namespace room
+      roomManager.joinGameRoom(socket, game.id, 'player');
+      
+      socket.playerId = playerId;
+      socket.gameId = game.id;
+      
+      const players = await getGamePlayers(game.id);
+      
+      // Broadcast to ALL participants (host + players) using room manager
+      roomManager.broadcastToGame(game.id, 'game:lobby_update', { players });
+      
+      socket.emit('player:joined', { playerId, gameId: game.id });
+      
     } catch (error) {
       socket.emit('game:error', { message: error.message });
     }
   }
 
-  static async submitAnswer(socket, data, io) {
+  static async submitAnswer(socket, data, roomManager) {
     try {
       const { gameId, questionId, choiceId, timeTaken } = data;
       
@@ -115,9 +111,17 @@ class PlayerHandlers {
         }
       });
       
+      // // After processing answer, notify host only
+      // roomManager.broadcastToHost(gameId, 'host:player_answered', {
+      //   playerId: socket.playerId,
+      //   questionId,
+      //   choiceId,
+      //   points
+      // });
+      
       socket.emit('answer:submitted', { points });
+      
     } catch (error) {
-      console.error(error.message);
       socket.emit('game:error', { message: error.message });
     }
   }

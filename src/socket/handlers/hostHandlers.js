@@ -6,16 +6,16 @@ const { startQuestionTimer, stopQuestionTimer } = require('../../utils/gameUtils
 const { prisma } = require('../../config/database');
 const { AuthorizationError, GameError } = require('../../utils/errors');
 
+// Timestamps (milliseconds)
+const leaderboard_to_nextquestion = 5000;
+const revealed_answers_to_leader_board = 2000;
 
 class HostHandlers {
   /**
    * Verify host has permission to control the game
    */
-  static async verifyHostPermission(socket, gameId) {
-    const game = await prisma.gameSession.findFirst({
-      where: { id: gameId },
-      // include: { quiz: true }
-    });
+  static async verifyHostPermission(socket, gameId, games) {
+    const game = games.get(gameId);
 
     if (!game) {
       throw new GameError('Game not found', 404);
@@ -33,7 +33,7 @@ class HostHandlers {
     return game;
   }
 
-  static async initGame(socket, data, games, io) {
+  static async initGame(socket, data, games, roomManager) {
     try {
       const { gameId } = data;
       const user = socket.user;
@@ -49,8 +49,8 @@ class HostHandlers {
         throw new AuthorizationError('Could not host script');
       }
 
-      const game = games.get(gameId);
-      if (!game) {
+      // const game = games.get(gameId);
+      // if (!game) {
         // Store in memory with enhanced security
         games.set(gameSession.id, {
           id: gameSession.id,
@@ -62,12 +62,15 @@ class HostHandlers {
           currentQuestion: 0,
           createdAt: new Date()
         });
-      } else {
-        game.hostId = user.id;
-      }
-      
+      // } else {
+      //   game.hostId = user.id;
+      //   game.hostSocketId = socket.id;
+      // }
 
-      socket.join(`game:${gameSession.id}`);
+      // Use room manager to join cross-namespace room
+      roomManager.joinGameRoom(socket, gameSession.id, 'host');
+      
+      // Also join host-specific room
       socket.join(`host:${gameSession.id}`);
 
       socket.emit('game:init', {
@@ -75,18 +78,19 @@ class HostHandlers {
         pin: gameSession.pin,
         totalQuestions: JSON.parse(gameSession.quiz.questions).length
       });
-
+      const players = await getGamePlayers(gameSession.id);
+      roomManager.broadcastToGame(gameSession.id, 'game:lobby_update', { players });
     } catch (error) {
       socket.emit('game:error', { message: error.message });
     }
   }
 
-  static async startGame(socket, data, games, io) {
+  static async startGame(socket, data, games, roomManager) {
     try {
       const { gameId } = data;
       
       // Verify authorization
-      await this.verifyHostPermission(socket, gameId);
+      await this.verifyHostPermission(socket, gameId, games);
       
       const game = games.get(gameId);
       if (!game) {
@@ -118,7 +122,9 @@ class HostHandlers {
       
       if (questions.length > 0) {
         const firstQuestion = questions[0];
-        io.to(`game:${gameId}`).emit('game:question', {
+        
+        // Use room manager to broadcast to all participants (host + players)
+        roomManager.broadcastToGame(gameId, 'game:question', {
           question: firstQuestion.text,
           choices: firstQuestion.options,
           timeLimit: firstQuestion.time || 30,
@@ -126,9 +132,9 @@ class HostHandlers {
           totalQuestions: questions.length
         });
         
-        game.timer = startQuestionTimer(gameId, firstQuestion.time || 10, io, 
+        startQuestionTimer(game, firstQuestion.time || 10, roomManager, 
           () => {
-            this.revealAnswer(socket, { gameId }, games, io);
+            this.revealAnswer(socket, { gameId }, games, roomManager);
           }
         );
       }
@@ -138,19 +144,24 @@ class HostHandlers {
     }
   }
 
-  static async nextQuestion(socket, data, games, io) {
+  static async nextQuestion(socket, data, games, roomManager) {
     try {
       const { gameId } = data;
-      
-      // Verify authorization
-      await this.verifyHostPermission(socket, gameId);
-      
+
       const game = games.get(gameId);
       if (!game || game.hostSocketId !== socket.id) {
         throw new AuthorizationError('Unauthorized access to game');
       }
 
-      // Continue with existing logic...
+      // Clear auto time if present
+      clearInterval(game.gameSwithTimer);
+      stopQuestionTimer(game.timer);
+
+      
+      // Verify authorization
+      await this.verifyHostPermission(socket, gameId, games);
+      
+
       game.currentQuestion++;
       
       const quiz = await prisma.quiz.findFirstOrThrow({
@@ -161,7 +172,9 @@ class HostHandlers {
       
       if (game.currentQuestion < questions.length) {
         const question = questions[game.currentQuestion];
-        io.to(`game:${gameId}`).emit('game:question', {
+        
+        // Use room manager to broadcast to all participants
+        roomManager.broadcastToGame(gameId, 'game:question', {
           question: question.text,
           choices: question.options,
           timeLimit: question.time || 30,
@@ -169,10 +182,9 @@ class HostHandlers {
           totalQuestions: questions.length
         });
 
-        stopQuestionTimer(game.timer);
-        game.timer = startQuestionTimer(gameId, question.time || 10, io,
+        startQuestionTimer(game, question.time || 10, roomManager,
           () => {
-            this.revealAnswer(socket, { gameId }, games, io);
+            this.revealAnswer(socket, { gameId }, games, roomManager);
           }
         );
       } else {
@@ -181,7 +193,9 @@ class HostHandlers {
         stopQuestionTimer(game.timer);
         
         const players = await getGamePlayers(gameId);
-        io.to(`game:${gameId}`).emit('game:game_over', {
+        
+        // Use room manager to broadcast game over to all participants
+        roomManager.broadcastToGame(gameId, 'game:game_over', {
           finalLeaderboard: players.sort((a, b) => b.score - a.score)
         });
       }
@@ -191,12 +205,12 @@ class HostHandlers {
     }
   }
 
-  static async revealAnswer(socket, data, games, io) {
+  static async revealAnswer(socket, data, games, roomManager) {
     try {
       const { gameId } = data;
       
       // Verify authorization
-      await this.verifyHostPermission(socket, gameId);
+      await this.verifyHostPermission(socket, gameId, games);
       
       const game = games.get(gameId);
       if (!game || game.hostSocketId !== socket.id) {
@@ -218,24 +232,43 @@ class HostHandlers {
       });
       
       players.forEach(player => {
-        const answers = player.answers || '[]';
+        const answers = player.answers || [];
         const currentAnswer = answers.find(a => a.questionId === currentQ.id);
         if (currentAnswer) {
           choiceCounts[currentAnswer.selectedOption] = (choiceCounts[currentAnswer.selectedOption] || 0) + 1;
         }
       });
       
-      io.to(`game:${gameId}`).emit('game:reveal', {
+      // Use room manager to broadcast reveal to all participants
+      roomManager.broadcastToGame(gameId, 'game:reveal', {
         correctChoiceId: currentQ.correctAnswer,
         stats: { choiceCounts }
       });
       
-      // Send updated leaderboard
-      setTimeout(() => {
-        io.to(`game:${gameId}`).emit('game:leaderboard', {
-          players: players.sort((a, b) => b.score - a.score)
+      // Send updated leaderboard after delay
+      setTimeout(async () => {
+        const updatedPlayers = await getGamePlayers(gameId);
+        roomManager.broadcastToGame(gameId, 'game:leaderboard', {
+          players: updatedPlayers.sort((a, b) => b.score - a.score)
         });
-      }, 2000);
+      }, revealed_answers_to_leader_board);
+
+      // Send host-specific statistics
+      roomManager.broadcastToHost(gameId, 'host:question_stats', {
+        questionId: currentQ.id,
+        totalAnswers: players.length,
+        correctAnswers: players.filter(p => {
+          const answers = p.answers || [];
+          const answer = answers.find(a => a.questionId === currentQ.id);
+          return answer && answer.selectedOption === currentQ.correctAnswer;
+        }).length,
+        choiceCounts
+      });
+
+      // automate switching to next question
+       game.gameSwithTimer = setTimeout(async () => {
+        this.nextQuestion(socket, { gameId}, games, roomManager);
+      }, leaderboard_to_nextquestion);
 
     } catch (error) {
       console.error(error.message);
