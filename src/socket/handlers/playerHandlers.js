@@ -9,12 +9,12 @@ class PlayerHandlers {
       const game = await prisma.gameSession.findFirst({
         where: {
           pin,
-          status: 'lobby'
+          // status: 'lobby' // allow reconnection to an active game
         }
       });
       
       if (!game) {
-        return socket.emit('game:error', { message: 'Game not found or already started' });
+        return socket.emit('game:error', { message: 'Game not found or already finished' });
       }
       
       const player = await prisma.player.findFirst({
@@ -62,7 +62,7 @@ class PlayerHandlers {
       
       const quiz = await prisma.quiz.findFirstOrThrow({
         where: {
-          id: gameSession.quizId // Fix: was 'game.quizId', should be 'gameSession.quizId'
+          id: gameSession.quizId
         }
       });
       const questions = JSON.parse(quiz.questions);
