@@ -5,9 +5,10 @@
   "main": "index.js",
   "scripts": {
     "dev": "node server.js",
-    "build": "echo 'No build requred'",
     "start": "node server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "npx prisma generate",
+    "postinstall": "npx prisma generate",
+    "migrate": "npx prisma migrate deploy"
   },
   "keywords": [],
   "author": "",
