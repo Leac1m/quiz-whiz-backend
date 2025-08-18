@@ -2,7 +2,7 @@
 
 ## Base URL
 ```
-http://localhost:3001/api
+{{ backend_url }}/api
 ```
 
 ## Table of Contents
