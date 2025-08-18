@@ -8,6 +8,11 @@ const authRoutes = require('./authRoutes');
 
 const router = express.Router();
 
+
+router.get('/', (res, req) => {
+    res.status(200).send('ok');
+  });
+
 // Mount routes
 router.use('/api/quizzes', quizRoutes);
 router.use('/api/games', gameRoutes);
